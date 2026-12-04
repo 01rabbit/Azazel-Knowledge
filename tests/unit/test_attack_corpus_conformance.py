@@ -5,6 +5,7 @@ Two kinds of test, kept apart on purpose:
 * Fixture tests (always run). ``tests/fixtures/attack-enterprise-20.1-extract.json`` is
   the output of ``attack_stix.flatten`` over the official Enterprise ATT&CK 20.1
   bundle (all 706 non-revoked, non-deprecated techniques, names and tactics verbatim).
+  The fixture carries the verbatim upstream license and copyright designation.
   Every name and tactic goes through the product grammar, and the whole corpus is
   served through signed bundle -> import_full -> the real route.
 * Official-file tests (``AZAZEL_ATTACK_CORPUS=<enterprise-attack-20.1.json>``). The
@@ -100,6 +101,10 @@ def test_extract_is_what_it_says():
     assert all(atc.TECHNIQUE_ID_RE.match(i) for i in IDS)
     assert sum(1 for t in TECHNIQUES if t["parent"]) == 479 and all(
         (t["parent"] is not None) == ("." in t["id"]) for t in TECHNIQUES)
+
+    # LICENSE.txt at the source commit identified by the fixture.
+    upstream_license_sha256 = "738144f7fb054722a4ef9d3367c51710341dc12fc574c6ac3a41daaaecd8bf5e"
+    assert hashlib.sha256(EXTRACT["source_license"].encode("utf-8")).hexdigest() == upstream_license_sha256
 
 
 def test_every_official_name_and_tactics_set_passes_the_grammar():
