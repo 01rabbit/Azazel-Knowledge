@@ -1,0 +1,45 @@
+name: Compose packaging
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/compose-build.yml
+      - ops/Dockerfile
+      - ops/docker-compose.yml
+      - pyproject.toml
+      - LICENSE
+      - src/**
+      - config/**
+      - tools/**
+      - azctl
+      - .dockerignore
+      - ops/Dockerfile.dockerignore
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose-image:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the deployment image
+        run: docker compose -f ops/docker-compose.yml build api
+      - name: Check the installed stable API profile without network access
+        run: |
+          docker run --rm --network none azazel-knowledge:latest sh -ec '
+            test "$(id -u)" = 10001
+            if command -v git; then exit 1; fi
+            python -m pip check
+            gunicorn --version
+            python -c "from importlib.metadata import version; from uvicorn.workers import UvicornWorker; assert version(\"azazel-fabric\") == \"0.10.0\""
+            python -c "from azazel_knowledge.api.app import app; import azazel_fabric; assert callable(app)"
+          '
