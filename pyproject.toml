@@ -25,9 +25,9 @@ api = [
     "uvicorn>=0.30,<1",
     # Boundary contract source-of-truth (ADR-0010). api-extra only: imported
     # solely under azazel_knowledge.api / .taxii for payload validation; never
-    # a core dependency (Absolute Constraint 7). Tag-pinned per Azazel-Fabric
-    # design-principles §6.
-    "azazel-fabric @ git+https://github.com/01rabbit/Azazel-Fabric.git@v0.10.0",
+    # a core dependency (Absolute Constraint 7). Commit pinned to the audited
+    # source for stable Fabric v0.10.0 (ADR-0023).
+    "azazel-fabric @ git+https://github.com/01rabbit/Azazel-Fabric.git@397fcce7a87ca7ab1a5e84bc196c44d70c404907",
 ]
 # Isolated u67 clocklab profile. Fabric is pinned to an immutable candidate SHA.
 # This profile is experimental and must not be combined with the stable api extra.

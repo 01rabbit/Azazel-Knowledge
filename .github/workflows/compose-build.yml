@@ -1,0 +1,77 @@
+name: Compose packaging
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/compose-build.yml
+      - ops/Dockerfile
+      - ops/docker-compose.yml
+      - pyproject.toml
+      - LICENSE
+      - src/**
+      - config/**
+      - tools/**
+      - azctl
+      - .dockerignore
+      - ops/Dockerfile.dockerignore
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose-image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+            artifact: compose-smoke-amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            artifact: compose-smoke-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build the deployment image
+        run: docker compose -f ops/docker-compose.yml build api
+      - name: Check the installed stable API profile without network access
+        run: |
+          docker run --rm --network none azazel-knowledge:latest sh -ec '
+            test "$(id -u)" = 10001
+            if command -v git; then exit 1; fi
+            python -m pip check
+            gunicorn --version
+            python -c "from importlib.metadata import version; from uvicorn.workers import UvicornWorker; assert version(\"azazel-fabric\") == \"0.10.0\""
+            python -c "from azazel_knowledge.api.app import app; import azazel_fabric; assert callable(app)"
+          '
+      - name: Record image digest and dependency inventory
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir compose-smoke
+          image=azazel-knowledge:latest
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+          test "$platform" = "$EXPECTED_PLATFORM"
+          config_digest=$(docker image inspect --format '{{.Id}}' "$image")
+          printf 'platform=%s\nimage_config_digest=%s\n' "$platform" "$config_digest" > compose-smoke/image.txt
+          docker run --rm --network none "$config_digest" python -m pip inspect > compose-smoke/python-dependencies.json
+          docker run --rm --network none "$config_digest" dpkg-query -W > compose-smoke/debian-packages.txt
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          inventory = json.loads(Path("compose-smoke/python-dependencies.json").read_text())
+          fabric, = (package for package in inventory["installed"] if package["metadata"]["name"] == "azazel-fabric")
+          assert fabric["direct_url"]["vcs_info"]["commit_id"] == "397fcce7a87ca7ab1a5e84bc196c44d70c404907"
+          PY
+      - name: Upload software smoke evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: compose-smoke/
+          if-no-files-found: error
