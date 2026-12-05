@@ -21,7 +21,7 @@ COPY azctl ./azctl
 # azazel_knowledge dependency, so it's installed alongside rather than added
 # to pyproject.toml's core dependency list (core packages stay
 # stdlib+PyYAML+idna+PyNaCl per design S1).
-# The stable Fabric dependency uses a tagged git+https URL. Keep the VCS
+# The stable Fabric dependency uses a commit-pinned git+https URL. Keep the VCS
 # client in the build transaction so the deployed service does not need Git.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
