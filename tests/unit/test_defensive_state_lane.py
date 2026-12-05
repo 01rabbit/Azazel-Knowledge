@@ -448,7 +448,7 @@ def test_the_api_surface_uses_no_ambiguous_mode_field(tmp_path):
 
 
 def test_the_pinned_fabric_carries_the_canonical_vocabulary():
-    """The pin must carry DefensiveState and may only use an allowed ref form."""
+    """Both Fabric profiles must select the audited sources and carry DefensiveState."""
     import tomllib
 
     from azazel_fabric.schema.defensive_state import DefensiveState
@@ -460,9 +460,13 @@ def test_the_pinned_fabric_carries_the_canonical_vocabulary():
     stable = [d for d in extras["api"] if "azazel-fabric" in d]
     candidate = [d for d in extras["api-context-candidate"] if "azazel-fabric" in d]
     assert len(stable) == 1, f"Expected exactly one stable Fabric api-extra pin: {stable}"
-    assert stable[0].endswith("@v0.10.0"), stable
+    # Audited source of the v0.10.0 release (ADR-0023).
+    assert stable[0] == (
+        "azazel-fabric @ git+https://github.com/01rabbit/Azazel-Fabric.git"
+        "@397fcce7a87ca7ab1a5e84bc196c44d70c404907"
+    ), stable
     assert len(candidate) == 1, f"Expected exactly one candidate Fabric pin: {candidate}"
-    # This explicit candidate pin is separate from the stable API tag.
+    # This explicit candidate pin is separate from the stable API release.
     assert candidate[0] == (
         "azazel-fabric @ git+https://github.com/01rabbit/Azazel-Fabric.git"
         "@a4fa5535d3d0a0c9ed2694ea15b4b474ed587aa1"

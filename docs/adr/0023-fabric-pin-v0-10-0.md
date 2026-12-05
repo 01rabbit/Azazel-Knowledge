@@ -28,8 +28,9 @@ is that move, and it closes the deviation.
 ## Decision
 
 The `api` extra pins the audited commit of stable Fabric `v0.10.0`,
-`397fcce7a87ca7ab1a5e84bc196c44d70c404907`, in `pyproject.toml`. It remains an API-boundary dependency only; Fabric is not a
-core dependency, and Knowledge's product version (`0.1.0`) is unchanged.
+`397fcce7a87ca7ab1a5e84bc196c44d70c404907`, in `pyproject.toml`. Fabric
+remains an API-boundary dependency and Knowledge's product version
+remains `0.1.0`.
 ADR-0022 remains the record of why a candidate was pinned; this ADR supersedes
 only its current-pin statement. No Knowledge source change is needed. The pin
 identifies an exact stable release, so no candidate-pin reason or exit condition is
