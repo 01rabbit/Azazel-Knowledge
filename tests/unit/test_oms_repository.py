@@ -144,3 +144,67 @@ def test_new_identity_preserves_other_active_card(repo: tuple) -> None:
     store.commit(*packet(other, manifest, cards, commits))
     assert store.current_card(MEMORY_ID) == FIRST
     assert store.current_card(other_id) == other
+
+
+@pytest.mark.parametrize("damage", ["parent-bytes", "parent-signature", "parent-missing", "old-card", "old-card-signature", "CURRENT"])
+def test_recovery_refuses_damaged_history(repo: tuple, damage: str) -> None:
+    store, cards, commits = repo
+    parent = store.commit(*packet(FIRST, MANIFEST, cards, commits))
+    update = successor(parent, b"revision two", cards, commits)
+    head = store.commit(*update)
+    reopened = Repository(store.root, cards.verify_key, commits.verify_key)
+    assert reopened.recover() == head
+    previous = store.root / "commits" / parent
+    obj = store.root / "objects" / FIRST_DIGEST
+    pointer = store.root / "state/CURRENT"
+    if damage == "parent-missing":
+        previous.unlink()
+    else:
+        target = {"parent-bytes": previous, "parent-signature": previous.with_suffix(".sig"),
+                  "old-card": obj, "old-card-signature": obj.with_suffix(".sig"), "CURRENT": pointer}[damage]
+        target.write_bytes(b"corrupt")
+    before = pointer.read_bytes()
+    for operation in (reopened.recover, lambda: reopened.current_card(MEMORY_ID), lambda: reopened.commit(*update)):
+        with pytest.raises((ValueError, FileNotFoundError, BadSignatureError)):
+            operation()
+    assert pointer.read_bytes() == before
+
+
+def test_recovery_ignores_unpublished_files(repo: tuple) -> None:
+    store, cards, commits = repo
+    assert store.recover() is None
+    parent = store.commit(*packet(FIRST, MANIFEST, cards, commits))
+    update = successor(parent, b"unpublished", cards, commits)
+    orphan = store.root / "commits" / hashlib.sha256(update[2]).hexdigest()
+    orphan.write_bytes(update[2])
+    orphan.with_suffix(".sig").write_bytes(update[3])
+    (store.root / "state/CURRENT.pending").write_bytes(orphan.name.encode())
+    assert store.recover() == parent
+    assert store.current_card(MEMORY_ID) == FIRST
+    assert orphan.exists()
+
+
+@pytest.mark.parametrize("invalid", ["generation", "unchanged", "revision"])
+def test_valid_signature_cannot_hide_invalid_transition(repo: tuple, invalid: str) -> None:
+    store, cards, commits = repo
+    parent = store.commit(*packet(FIRST, MANIFEST, cards, commits))
+    raw, sig, document, _ = successor(parent, b"second", cards, commits)
+    changed = json.loads(document)
+    if invalid == "generation":
+        changed["generation"] = 3
+    elif invalid == "unchanged":
+        changed["objects"] = MANIFEST["objects"]
+    else:
+        raw = raw.replace(b'"revision": 2', b'"revision": 3')
+        sig = sign_card(raw, cards)
+        changed["objects"] = {MEMORY_ID: hashlib.sha256(raw).hexdigest()}
+    obj = store.root / "objects" / hashlib.sha256(raw).hexdigest()
+    obj.write_bytes(raw)
+    obj.with_suffix(".sig").write_bytes(sig)
+    document, signature = sign_manifest(changed, commits)
+    path = store.root / "commits" / hashlib.sha256(document).hexdigest()
+    path.write_bytes(document)
+    path.with_suffix(".sig").write_bytes(signature)
+    (store.root / "state/CURRENT").write_text(path.name + "\n")
+    with pytest.raises(ValueError):
+        store.recover()
