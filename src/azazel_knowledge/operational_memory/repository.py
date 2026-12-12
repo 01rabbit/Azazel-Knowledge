@@ -77,11 +77,39 @@ class Repository:
         if not re.fullmatch(b"[a-f0-9]{64}\n", pointer):
             raise ValueError("invalid CURRENT")
         digest = pointer[:-1].decode("ascii")
+        head = self._manifest(digest)
+        child = head
+        while True:
+            parent_digest = child["parent_digest"]
+            parent = self._manifest(parent_digest) if parent_digest else {"generation": 0, "objects": {}}
+            if child["generation"] != parent["generation"] + 1:
+                raise ValueError("broken manifest generation chain")
+            old, new = parent["objects"], child["objects"]
+            changed = [key for key in new if new[key] != old.get(key)]
+            if old.keys() - new.keys() or len(changed) != 1:
+                raise ValueError("invalid single-card manifest transition")
+            memory_id = changed[0]
+            _, card = self._card(child, memory_id)
+            previous = old.get(memory_id)
+            revision = self._card(parent, memory_id)[1]["revision"] + 1 if previous else 1
+            if (card["classification"] != "synthetic" or card["previous_digest"] != previous
+                    or card["revision"] != revision):
+                raise ValueError("broken card revision chain")
+            if parent_digest is None:
+                return digest, head
+            child = parent
+
+    def recover(self) -> str | None:
+        """Verify the history pinned by CURRENT. Leave unreachable files for later GC."""
+        digest, _ = self._head()
+        return digest
+
+    def _manifest(self, digest: str) -> dict:
         path = self.root / "commits" / digest
         raw = _read(path, MAX_MANIFEST_BYTES)
         if hashlib.sha256(raw).hexdigest() != digest:
-            raise ValueError("corrupt current manifest")
-        return digest, verify_manifest(raw, _read(path.with_suffix(".sig"), 64), self.manifest_key)
+            raise ValueError("corrupt repository manifest")
+        return verify_manifest(raw, _read(path.with_suffix(".sig"), 64), self.manifest_key)
 
     def _card(self, manifest: dict, memory_id: str) -> tuple[bytes, dict]:
         digest = manifest["objects"][memory_id]
