@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import sqlite3
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -9,6 +11,7 @@ import pytest
 from nacl.exceptions import BadSignatureError
 from nacl.signing import SigningKey
 
+from azazel_knowledge.operational_memory import index
 from azazel_knowledge.operational_memory.repository import Repository
 from azazel_knowledge.operational_memory.signatures import sign_card, sign_manifest
 
@@ -208,3 +211,84 @@ def test_valid_signature_cannot_hide_invalid_transition(repo: tuple, invalid: st
     (store.root / "state/CURRENT").write_text(path.name + "\n")
     with pytest.raises(ValueError):
         store.recover()
+
+
+def candidates(store: Repository, term: str = "点検メモ", limit: int = 100) -> index.Candidates:
+    return index.search_candidates(store, term, environment_id="lab", service_class="notes", limit=limit)
+
+
+def test_index_lifecycle(repo: tuple) -> None:
+    store, cards, commits = repo
+    with pytest.raises(index.IndexUnavailable):
+        candidates(store)
+    index.rebuild_index(store)
+    assert candidates(store) == index.Candidates(0, None, (), False)
+    parent = store.commit(*packet(FIRST, MANIFEST, cards, commits))
+    with pytest.raises(index.IndexUnavailable):
+        candidates(store)
+    index.rebuild_index(store)
+    assert candidates(store) == index.Candidates(1, parent, ((MEMORY_ID, 1, FIRST_DIGEST),), False)
+    update = successor(parent, b"new text", cards, commits)
+    latest = store.commit(*update)
+    with pytest.raises(index.IndexUnavailable):
+        candidates(store, "missing term")
+    db = store.root / "index/memory.sqlite3"
+    db.unlink()
+    index.rebuild_index(store)
+    assert candidates(store, "new text") == index.Candidates(
+        2, latest, ((MEMORY_ID, 2, hashlib.sha256(update[0]).hexdigest()),), False)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_literal_index_search(repo: tuple, monkeypatch: pytest.MonkeyPatch, fallback: bool) -> None:
+    store, cards, commits = repo
+    parent = store.commit(*packet(FIRST, MANIFEST, cards, commits))
+    peer = "99999999-9999-4999-8999-999999999998"
+    raw = FIRST.replace(MEMORY_ID.encode(), peer.encode()) + b'quoted "literal" %_'
+    manifest = MANIFEST | {"generation": 2, "parent_digest": parent,
+                           "objects": MANIFEST["objects"] | {peer: hashlib.sha256(raw).hexdigest()}}
+    store.commit(*packet(raw, manifest, cards, commits))
+    if fallback:
+        monkeypatch.setattr(index, "_trigram", lambda db: False)
+    index.rebuild_index(store)
+    for term in ("点", "点検メモ"):
+        result = candidates(store, term, 1)
+        assert result.references[0][0] == peer and result.truncated
+    for term in ('"literal"', "%_"):
+        assert [row[0] for row in candidates(store, term).references] == [peer]
+    assert not index.search_candidates(store, "点", environment_id="other", service_class="notes").references
+
+
+def test_reject_index_tampering(repo: tuple) -> None:
+    store, cards, commits = repo
+    store.commit(*packet(FIRST, MANIFEST, cards, commits))
+    index.rebuild_index(store)
+    path = store.root / "index/memory.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE index_meta SET manifest_digest=?", ("0"*64,))
+    with pytest.raises(index.IndexUnavailable):
+        candidates(store)
+    index.rebuild_index(store)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE memory_index SET title='偽'")
+    with pytest.raises(index.IndexUnavailable):
+        candidates(store, "偽")
+    path.write_bytes(b"corrupt SQLite")
+    with pytest.raises(index.IndexUnavailable):
+        candidates(store)
+    index.rebuild_index(store)
+    assert candidates(store).references
+
+
+def test_failed_index_rebuild_preserves_published_copy(repo: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, cards, commits = repo
+    store.commit(*packet(FIRST, MANIFEST, cards, commits))
+    index.rebuild_index(store)
+    expected = candidates(store)
+    def fail(src: Path, dest: Path) -> None:
+        raise OSError("publish failed")
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="publish failed"):
+        index.rebuild_index(store)
+    assert candidates(store) == expected
+    assert not list((store.root / "index").glob("*.pending"))
