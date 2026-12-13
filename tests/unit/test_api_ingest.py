@@ -106,3 +106,45 @@ def test_ingest_batch_too_large_returns_413(tmp_path):
     oversized = ("x" * (limits.INGEST_BATCH_MAX_BYTES + 10)).encode()
     resp = client.post("/v1/events", content=oversized, headers=auth_header(token))
     assert resp.status_code == 413
+
+
+def test_reaction_backlog_preserves_validation_and_deduplicates_delivery(tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    from azazel_knowledge.db.writer import PrioritySingleWriterQueue
+    from azazel_knowledge.ingest.drain import drain_endpoint
+
+    client, settings, db, _ = make_client(tmp_path)
+    headers = auth_header(add_api_client(db, "edge1", ["ingest"]))
+    fact = {
+        "edge_id": "edge1", "actor_key": "synthetic-session",
+        "action_applied": "redirect", "applied_at": "2026-07-06T11:00:00Z",
+        "reaction": "unknown", "reaction_window_s": 30, "evidence_refs": ["ev-1"],
+    }
+    batches = []
+    for record in (fact, {"invalid": True}, fact):
+        response = client.post("/v1/reactions", content=json.dumps(record) + "\n", headers=headers)
+        assert response.status_code == 202
+        batches.append(response.json()["batch_id"])
+
+    def batch_status(batch):
+        response = client.get(f"/v1/ingest/{batch}", headers=headers)
+        assert response.status_code == 200
+        return response.json()
+
+    assert all(not batch_status(batch)["drained"] for batch in batches)
+    writer = PrioritySingleWriterQueue(db, tmp_path / "writer.lock")
+    writer.open()
+    try:
+        drain_endpoint("reactions", client.app.state.spool, writer, clock=settings.clock)
+    finally:
+        writer.close()
+
+    statuses = [batch_status(batch) for batch in batches]
+    assert all(status["drained"] for status in statuses)
+    assert [status["valid"] for status in statuses] == [1, 0, 1]
+    with closing(sqlite3.connect(db)) as reader:
+        assert reader.execute("SELECT reaction, trust_tier FROM reaction").fetchall() == [
+            ("unknown", "provisional")
+        ]
